@@ -34,9 +34,10 @@ import uuid
 import pygame
 
 import research_bridge as rb
+from table_view import TableView
 
 # Layout and style
-W, H = 1200, 740
+W, H = 1280, 760
 FELT = (28, 94, 62)
 PANEL = (20, 70, 46)
 EDGE = (60, 120, 90)
@@ -323,218 +324,8 @@ class LeducPygame:
             and p in self.human_seats
 
     # Drawing -------------------------------------------------------------------
-    def text(self, surf, font, s, color, pos, max_w=None):
-        if max_w is not None and font.size(s)[0] > max_w:
-            while s and font.size(s + "…")[0] > max_w:
-                s = s[:-1]
-            s += "…"
-        surf.blit(font.render(s, True, color), pos)
-
-    def draw_card(self, surf, x, y, card_id, face_up, fonts):
-        rect = pygame.Rect(x, y, CARD_W, CARD_H)
-        if not face_up or card_id is None:
-            pygame.draw.rect(surf, BACK_BLUE, rect, border_radius=8)
-            pygame.draw.rect(surf, WHITE, rect, 3, border_radius=8)
-            pygame.draw.rect(surf, WHITE, rect.inflate(-24, -24), 2, border_radius=4)
-            return
-        rank, suit = card_rank_suit(card_id)
-        pygame.draw.rect(surf, WHITE, rect, border_radius=8)
-        pygame.draw.rect(surf, BLACK, rect, 2, border_radius=8)
-        color = RED if suit == 1 else BLACK
-        label = fonts["card"].render(rank_label(rank), True, color)
-        surf.blit(label, label.get_rect(center=rect.center))
-        pygame.draw.circle(surf, color, (rect.x + 14, rect.y + 14), 6, 0 if suit == 1 else 2)
-
-    def type_bar(self, surf, x, y, w, types):
-        cx = x
-        for t in "ORCF":
-            seg = int(round(w * types.get(t, 0.0)))
-            if seg > 0:
-                pygame.draw.rect(surf, TYPE_COLORS[t], pygame.Rect(cx, y, seg, 12))
-                cx += seg
-        pygame.draw.rect(surf, EDGE, pygame.Rect(x, y, w, 12), 1)
-
-    @staticmethod
-    def read_text(r):
-        s = f"{r['map']} {100 * r['p_map']:.0f}%"
-        if "alpha" in r:
-            s += f"  α≈{r['alpha']:.2f} [{r['alpha_lo']:.2f}, {r['alpha_hi']:.2f}]"
-        return s
-
-    def draw(self, surf, fonts, mouse):
-        surf.fill(FELT)
-        if self.pending_new_hand and self.hand_number == 0:
-            self.text(surf, fonts["title"], "Adaptive seat updating...", WHITE, (20, 14))
-            return
-        st = self.state
-        terminal = st.is_terminal()
-        cur = None if terminal else st.current_player()
-        money = self.money()
-
-        status = "Hand over" if terminal else f"Player {cur} to act"
-        if not terminal and cur not in self.human_seats:
-            status += " (bot)"
-        if self.busy():
-            status += "  ·  adaptive seat updating..."
-        self.text(surf, fonts["title"], f"Hand {self.hand_number}:  {status}", WHITE, (20, 14))
-        self.text(surf, fonts["small"],
-                  "H reveal hands   T bot types   C coach   N/Space new hand   R reset bankrolls   "
-                  "L load strategy   Esc quit", SOFT, (20, 54))
-
-        # Seats
-        seat_w, gap, y0 = 200, 14, 86
-        for p in range(self.n):
-            x = 20 + p * (seat_w + gap)
-            box = pygame.Rect(x, y0, seat_w, 200)
-            pygame.draw.rect(surf, PANEL, box, border_radius=10)
-            pygame.draw.rect(surf, GOLD if p == cur else EDGE, box, 4 if p == cur else 2, border_radius=10)
-            a = self.agents[p]
-            who = "you" if p in self.human_seats and len(self.human_seats) == 1 else \
-                ("human" if p in self.human_seats else "bot")
-            self.text(surf, fonts["body"], f"Player {p} ({who})", WHITE, (x + 10, y0 + 8), seat_w - 16)
-            self.text(surf, fonts["small"], f"Bank: {chips(self.bankroll[p])}", GOLD, (x + 10, y0 + 34))
-            if money and not terminal:
-                self.text(surf, fonts["small"], f"In pot: {self.start_money[p] - money[p]}",
-                          (210, 230, 215), (x + 100, y0 + 34))
-            if self.show_types and p not in self.human_seats:
-                self.text(surf, fonts["small"], a.label, SOFT, (x + 10, y0 + 52), seat_w - 16)
-            card = self.dealt[p] if p < len(self.dealt) else None
-            self.draw_card(surf, x + (seat_w - CARD_W) // 2, y0 + 72, card, self.face_up(p), fonts)
-            if terminal:
-                r = st.returns()[p]
-                self.text(surf, fonts["body"], chips(r, sign=True), GOOD if r > 0 else BAD, (x + 10, y0 + 172))
-
-        # Board, pot, what this table is worth
-        bx, by = 20, 300
-        self.text(surf, fonts["body"], "Board", WHITE, (bx, by))
-        board = self.dealt[self.n] if len(self.dealt) > self.n else None
-        self.draw_card(surf, bx, by + 28, board, board is not None, fonts)
-        if board is None:
-            pygame.draw.rect(surf, EDGE, pygame.Rect(bx, by + 28, CARD_W, CARD_H), 2, border_radius=8)
-        pot = self.pot()
-        if pot is not None:
-            self.text(surf, fonts["title"], f"Pot: {pot}", GOLD, (bx + 100, by + 58))
-        if self.show_coach and self.person in self.coach.table_ev:
-            te = self.coach.table_ev[self.person]
-            self.text(surf, fonts["small"], "This table, per hand vs your equilibrium value (exact):",
-                      SOFT, (270, by + 34))
-            self.text(surf, fonts["small"], f"  playing equilibrium {te['equilibrium']:+.2f}    "
-                      f"best response {te['best_response']:+.2f}", WHITE, (270, by + 54))
-
-        # Actions + coach
-        self.buttons = []
-        ay = 450
-        self.text(surf, fonts["body"], "Actions", WHITE, (20, ay))
-        if not terminal and cur in self.human_seats and not self.pending_new_hand:
-            v = self.coach_values(cur, st.information_state_string(cur)) if self.show_coach else None
-            for i, action in enumerate(st.legal_actions()):
-                label = action_label(st, cur, action)
-                color = next((c for k, c in ACTION_COLORS.items() if k in label.lower()), (170, 170, 170))
-                rect = pygame.Rect(20 + i * 190, ay + 30, 175, 64)
-                self.buttons.append((rect, action, label))
-                shade = tuple(min(255, c + 30) for c in color) if rect.collidepoint(mouse) else color
-                pygame.draw.rect(surf, shade, rect, border_radius=10)
-                pygame.draw.rect(surf, WHITE, rect, 2, border_radius=10)
-                t = fonts["body"].render(label, True, WHITE)
-                surf.blit(t, t.get_rect(center=(rect.centerx, rect.y + (20 if self.show_coach else 32))))
-                if v:
-                    Q, eqp, mix = v
-                    sub = fonts["small"].render(f"eq {100 * eqp[action]:.0f}%   {Q[action] - mix:+.2f}",
-                                                True, WHITE)
-                    surf.blit(sub, sub.get_rect(center=(rect.centerx, rect.y + 46)))
-            if self.show_coach:
-                if v:
-                    Q, eqp, mix = v
-                    best = max(Q, key=Q.get)
-                    played = [a for a in Q if eqp[a] > 0.01]          # actions equilibrium actually mixes
-                    if Q[best] - min(Q[a] for a in played) < 0.005 and eqp[best] > 0.01:
-                        msg = ("Coach: vs these bots the actions equilibrium mixes here are worth the same "
-                               "(within 0.005); the mix only keeps you unpredictable")
-                    else:
-                        msg = (f"Coach: vs these bots {action_label(st, cur, best)} is best, "
-                               f"{Q[best] - mix:+.2f} chips over the equilibrium mix (you continuing at equilibrium)")
-                else:
-                    msg = "Coach: computing..." if self.coach_thread and self.coach_thread.is_alive() \
-                        else "Coach: this spot is unreachable under the model"
-                self.text(surf, fonts["small"], msg, SOFT, (20, ay + 104), 640)
-        elif terminal:
-            rect = pygame.Rect(20, ay + 30, 190, 64)
-            self.buttons.append((rect, "new", "New hand"))
-            shade = (110, 160, 230) if rect.collidepoint(mouse) else (80, 130, 210)
-            pygame.draw.rect(surf, shade, rect, border_radius=10)
-            pygame.draw.rect(surf, WHITE, rect, 2, border_radius=10)
-            t = fonts["body"].render("New hand", True, WHITE)
-            surf.blit(t, t.get_rect(center=rect.center))
-        if self.show_coach and self.last_feedback:
-            self.text(surf, fonts["small"], self.last_feedback, WHITE, (20, ay + 124), 640)
-
-        # Session stats
-        sy = 600
-        if self.person is not None and self.hands_done:
-            p = self.person
-            chips = (self.bankroll[p] - self.starting_bankroll) / self.hands_done
-            s = f"Hands {self.hands_done}   your chips/hand {chips:+.2f}"
-            if self.show_coach:
-                s += f"   luck-adjusted edge vs equilibrium play {self.edge[p] / self.hands_done:+.2f}/hand"
-            self.text(surf, fonts["small"], s, WHITE, (20, sy), 640)
-        cfr = self.R.cfr_info
-        self.text(surf, fonts["small"], f"Baseline: {cfr['file']} ({cfr['iters']} iters, nash_conv "
-                  f"{cfr['nash_conv']:.4f})", SOFT, (20, sy + 70))
-        self.text(surf, fonts["small"], f"History file: {os.path.basename(self.history_path)}  "
-                  f"(session {self.session})", SOFT, (20, sy + 90))
-
-        # Identifier / adaptive panel
-        px, pw = 670, 510
-        panel = pygame.Rect(px, 86, pw, 300)
-        pygame.draw.rect(surf, PANEL, panel, border_radius=10)
-        pygame.draw.rect(surf, EDGE, panel, 2, border_radius=10)
-        self.text(surf, fonts["body"], "Identifier", WHITE, (px + 10, 92))
-        self.text(surf, fonts["small"], f"grid posterior, showdown cards, forget {self.args.forget:g}",
-                  SOFT, (px + 120, 97))
-        yy = 124
-        if self.read:
-            for o, r in self.read["your_read"].items():
-                o = int(o)
-                self.text(surf, fonts["small"], f"Your read of P{o}:", WHITE, (px + 10, yy))
-                self.type_bar(surf, px + 130, yy + 3, 120, r["types"])
-                self.text(surf, fonts["small"], self.read_text(r), WHITE, (px + 260, yy), pw - 270)
-                if self.show_types:
-                    self.text(surf, fonts["small"], f"true: {self.agents[o].label}", SOFT,
-                              (px + 130, yy + 18), pw - 140)
-                yy += 42
-            rs = self.read["table_reader_seat"]
-            r = self.read["table_read"]
-            kind = "adaptive" if self.agents[rs].kind == "adaptive" else "observer"
-            self.text(surf, fonts["small"], f"P{rs} ({kind}) reads you:", WHITE, (px + 10, yy), 175)
-            self.type_bar(surf, px + 190, yy + 3, 60, r["types"])
-            self.text(surf, fonts["small"], self.read_text(r), WHITE, (px + 260, yy), pw - 270)
-            yy += 30
-            leg = px + 10
-            for t, name in (("O", "equilibrium"), ("R", "over-raiser"), ("C", "over-caller"), ("F", "over-folder")):
-                pygame.draw.rect(surf, TYPE_COLORS[t], pygame.Rect(leg, yy + 4, 10, 10))
-                self.text(surf, fonts["small"], name, SOFT, (leg + 14, yy))
-                leg += 120
-            yy += 26
-        for a in self.agents:
-            if a.kind != "adaptive":
-                continue
-            s = a.status()
-            line = (f"P{a.seat} {s['policy']}: c={s['conf']:.2f}  cell {s['cell'] or '-'}  "
-                    f"plays {s['key']}  ({s['updates']} updates)")
-            if self.show_types or a.seat in self.human_seats:
-                self.text(surf, fonts["small"], line, GOLD, (px + 10, yy), pw - 20)
-                yy += 20
-            for note in s["notes"][-2:]:
-                self.text(surf, fonts["small"], note, ORANGE, (px + 10, yy), pw - 20)
-                yy += 18
-
-        # Log
-        panel = pygame.Rect(px, 396, pw, 330)
-        pygame.draw.rect(surf, PANEL, panel, border_radius=10)
-        pygame.draw.rect(surf, EDGE, panel, 2, border_radius=10)
-        self.text(surf, fonts["body"], "Hand log", WHITE, (px + 10, 402))
-        for i, line in enumerate(self.log):
-            self.text(surf, fonts["small"], line, (220, 235, 225), (px + 10, 432 + i * 17), pw - 20)
+    def draw(self, surf, mouse):
+        self.view.draw(surf, mouse)
 
     # Events --------------------------------------------------------------------
     def click(self, pos):
@@ -608,14 +399,9 @@ def main():
 
     pygame.init()
     screen = pygame.display.set_mode((W, H))
-    pygame.display.set_caption("Leduc Poker - safe exploitation table (OpenSpiel + pygame)")
+    pygame.display.set_caption("Leduc Hold'em - safe exploitation table")
     clock = pygame.time.Clock()
-    fonts = {
-        "title": pygame.font.SysFont("arial", 28, bold=True),
-        "body": pygame.font.SysFont("arial", 21, bold=True),
-        "small": pygame.font.SysFont("arial", 15),
-        "card": pygame.font.SysFont("arial", 44, bold=True),
-    }
+    app.view = TableView(app, (W, H))
 
     running = True
     while running:
@@ -638,6 +424,8 @@ def main():
                     app.reveal_all = not app.reveal_all
                 elif event.key == pygame.K_t:
                     app.show_types = not app.show_types
+                elif event.key == pygame.K_TAB:
+                    app.view.toggle_sidebar()
                 elif event.key == pygame.K_c:
                     app.show_coach = not app.show_coach
                 elif event.key in (pygame.K_n, pygame.K_SPACE):
@@ -647,7 +435,7 @@ def main():
 
         app.maybe_deal()
         app.bot_step()
-        app.draw(screen, fonts, pygame.mouse.get_pos())
+        app.draw(screen, pygame.mouse.get_pos())
         pygame.display.flip()
         clock.tick(30)
 
